@@ -33,15 +33,26 @@ export default function LoginScreen() {
       return null;
     }
 
-    // Create the matching row in your public 'users' table so fullname & coin_balance work
+    // Create the matching row in the 'users' table. The email is stored so the
+    // profile can be shown without asking for it again, and the sign-up bonus
+    // matches what every other account starts with.
     if (data.user) {
       const { error: profileError } = await supabase.from('users').insert({
-        user_id: data.user.id,
-        fullname: fullname.trim() || 'New User',
-        coin_balance: 0,
+        auth_id: data.user.id,
+        full_name: fullname.trim() || 'New User',
+        email: data.user.email ?? email.trim(),
+        coin_balance: 50,
       });
+
       if (profileError) {
+        // Do not leave the person signed in with an account that owns nothing:
+        // tell them, and sign the session out so registration can be retried.
         console.error('Failed to create user profile:', profileError.message);
+        await supabase.auth.signOut();
+        setErrorMsg(
+          `We could not finish creating your profile (${profileError.message}). Please try again.`
+        );
+        return null;
       }
     }
 

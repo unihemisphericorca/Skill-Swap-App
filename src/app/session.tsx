@@ -15,7 +15,8 @@ import {
     View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { canRespondToRequest } from '../lib/rules';
+import { canCancel, canRespondToRequest, canReview } from '../lib/rules';
+import { buildJitsiRoomLink } from '../lib/video';
 import { useAuth } from '../context/auth_context';
 import { supabase } from '../lib/supabase';
 import Navigation from './navbar';
@@ -40,6 +41,7 @@ interface SwapRequest {
   requester?: PartnerInfo | null;
   receiver?: PartnerInfo | null;
   skill?: { name: string } | null;
+  proposed_time?: string | null;
   sessions?: SessionItem[];
 }
 
@@ -119,6 +121,8 @@ export default function SessionPage() {
   const [rating, setRating] = useState<number>(5);
   const [comment, setComment] = useState<string>('');
   const [submittingReview, setSubmittingReview] = useState<boolean>(false);
+  const [completingId, setCompletingId] = useState<number | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const options = [
     ['Upcoming', 'calendar-sharp'],
@@ -169,90 +173,137 @@ export default function SessionPage() {
     }
 
     retrieveSessionAndReviews();
-  }, [userId]);
+  }, [userId, reloadKey]);
 
  async function handleRequestDecision(
   item: SwapRequest,
   decision: 'ACCEPTED' | 'DECLINED'
 ) {
   if (processingRequestId !== null) return;
-  setProcessingRequestId(item.id);
 
-  // 1. Update swap_requests status to ACCEPTED or DECLINED
-  const { error: reqError } = await supabase
-    .from('swap_requests')
-    .update({ status: decision })
-    .eq('id', item.id);
-
-  if (reqError) {
-    console.error('Failed to update swap request:', reqError.message);
-    setProcessingRequestId(null);
-    const msg = `Could not ${
-      decision === 'ACCEPTED' ? 'approve' : 'decline'
-    } request: ${reqError.message}`;
-    Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Error', msg);
+  // Only a pending request can be answered. The database checks this again.
+  if (!canRespondToRequest(item.status)) {
+    const msg = 'This request has already been answered.';
+    Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Already answered', msg);
     return;
   }
 
-  let updatedSessions = item.sessions ?? [];
+  setProcessingRequestId(item.id);
 
-  // 2. After Approve (ACCEPTED), create a new row in 'sessions' with status 'SCHEDULED'
   if (decision === 'ACCEPTED') {
-    const { data: createdSession, error: sessionError } = await supabase
-      .from('sessions')
-      .insert({
-        swap_request_id: item.id,
-        status: 'SCHEDULED',
-      })
-      .select('id, scheduled_time, status, meeting_link')
-      .single();
+    // One call does the four things that must not half-happen: the request
+    // becomes ACCEPTED, a session is scheduled at the proposed time, the room
+    // link is written, and the tutor's coins are held as PENDING.
+    const roomLink = buildJitsiRoomLink(item.id);
+    const { data, error } = await supabase.rpc('accept_request', {
+      p_request_id: item.id,
+      p_room_link: roomLink,
+    });
 
-    if (sessionError) {
-      console.error('Failed to create session row:', sessionError.message);
+    if (error) {
+      console.error('Failed to accept request:', error.message);
       setProcessingRequestId(null);
-      const msg = `Request approved, but failed to create session: ${sessionError.message}`;
+      const msg = `Could not approve request: ${error.message}`;
       Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Error', msg);
       return;
     }
 
-    if (createdSession) {
-      updatedSessions = [createdSession as SessionItem];
-    }
+    const row = Array.isArray(data) ? data[0] : data;
+    const newSessionId = row?.session_id ?? null;
+    const updatedSessions = newSessionId
+      ? ([
+          {
+            id: newSessionId,
+            scheduled_time: item.proposed_time ?? null,
+            status: 'SCHEDULED',
+            meeting_link: roomLink,
+          },
+        ] as SessionItem[])
+      : [];
+
+    setRequests((prev) =>
+      prev.map((req) =>
+        req.id === item.id ? { ...req, status: 'ACCEPTED', sessions: updatedSessions } : req
+      )
+    );
+    setProcessingRequestId(null);
+    return;
   }
 
-  // 3. Update local state so the card moves from Request to Upcoming immediately
+  // Declining changes one row and nothing else, so it stays a guarded update:
+  // the PENDING filter is what stops a stale screen answering twice.
+  const { data: declined, error: reqError } = await supabase
+    .from('swap_requests')
+    .update({ status: 'DECLINED' })
+    .eq('id', item.id)
+    .eq('status', 'PENDING')
+    .select('id');
+
+  if (reqError || !declined?.length) {
+    setProcessingRequestId(null);
+    const msg = reqError
+      ? `Could not decline request: ${reqError.message}`
+      : 'This request has already been answered.';
+    Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Error', msg);
+    return;
+  }
+
   setRequests((prev) =>
-    prev.map((req) =>
-      req.id === item.id
-        ? { ...req, status: decision, sessions: updatedSessions }
-        : req
-    )
+    prev.map((req) => (req.id === item.id ? { ...req, status: 'DECLINED' } : req))
   );
   setProcessingRequestId(null);
 }
-  async function executeCancel(sessionId: number, requestId: number) {
+
+  async function handleCompleteSession(sessionId: number) {
+    if (completingId !== null) return;
+    setCompletingId(sessionId);
+
+    // The database function marks the session and the request complete, moves
+    // the held entry to EARNED and moves the coins, in one transaction.
+    const { error } = await supabase.rpc('complete_session', { p_session_id: sessionId });
+
+    if (error) {
+      console.error('Failed to complete session:', error.message);
+      setCompletingId(null);
+      const msg = `Could not complete the session: ${error.message}`;
+      Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Error', msg);
+      return;
+    }
+
+    setCompletingId(null);
+    setReloadKey((k) => k + 1);
+  }
+
+  async function executeCancel(sessionId: number, requestId: number, sessionStatus?: string | null) {
     setCancellingId(sessionId);
 
-    const { error: sessionError } = await supabase
+    if (!canCancel(sessionStatus)) {
+      setCancellingId(null);
+      const msg = 'This session can no longer be cancelled.';
+      Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Not available', msg);
+      return;
+    }
+
+    const { data: cancelled, error: sessionError } = await supabase
       .from('sessions')
       .update({ status: 'CANCELLED' })
-      .eq('id', sessionId);
+      .eq('id', sessionId)
+      .eq('status', 'SCHEDULED')
+      .select('id');
 
-    if (sessionError) {
-      console.error('Failed to cancel session:', sessionError.message);
+    if (sessionError || !cancelled?.length) {
+      console.error('Failed to cancel session:', sessionError?.message ?? 'no row updated');
       setCancellingId(null);
-      if (Platform.OS === 'web') {
-        window.alert('Could not cancel the session.');
-      } else {
-        Alert.alert('Error', 'Could not cancel the session.');
-      }
+      const msg = 'Could not cancel the session. It may already be finished.';
+      Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Error', msg);
       return;
     }
 
     await supabase
       .from('swap_requests')
       .update({ status: 'CANCELLED' })
-      .eq('id', requestId);
+      .eq('id', requestId)
+      .neq('status', 'COMPLETED');
 
     setRequests((prev) =>
       prev.map((req) =>
@@ -270,13 +321,13 @@ export default function SessionPage() {
     setCancellingId(null);
   }
 
-  function handleCancelSession(sessionId: number, requestId: number) {
+  function handleCancelSession(sessionId: number, requestId: number, sessionStatus?: string | null) {
     if (Platform.OS === 'web') {
       const confirmed = window.confirm(
         'Are you sure you want to cancel this upcoming session?'
       );
       if (confirmed) {
-        executeCancel(sessionId, requestId);
+        executeCancel(sessionId, requestId, sessionStatus);
       }
       return;
     }
@@ -289,13 +340,21 @@ export default function SessionPage() {
         {
           text: 'Yes, Cancel',
           style: 'destructive',
-          onPress: () => executeCancel(sessionId, requestId),
+          onPress: () => executeCancel(sessionId, requestId, sessionStatus),
         },
       ]
     );
   }
 
   function openReviewModal(item: SwapRequest) {
+    // A review belongs to a completed session that has not been reviewed yet.
+    const alreadyReviewed = !!reviewsBySession[item.sessions?.[0]?.id ?? -1];
+    if (!canReview(item.sessions?.[0]?.status, alreadyReviewed)) {
+      const msg = 'This session cannot be reviewed yet.';
+      Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Not available', msg);
+      return;
+    }
+
     const sessionInfo = item.sessions?.[0];
     if (!sessionInfo || !userId) return;
 
@@ -326,8 +385,7 @@ export default function SessionPage() {
         rating,
         comment: comment.trim() || null,
       })
-      .select()
-      .single();
+      .select();
 
     setSubmittingReview(false);
 
@@ -339,8 +397,9 @@ export default function SessionPage() {
       return;
     }
 
-    if (data) {
-      const saved = data as ReviewRecord;
+    const inserted = Array.isArray(data) ? (data[0] as ReviewRecord | undefined) : undefined;
+    if (inserted) {
+      const saved = inserted;
       setReviewsBySession((prev) => ({
         ...prev,
         [saved.session_id]: saved,
@@ -585,6 +644,26 @@ export default function SessionPage() {
                           </Pressable>
                         )}
 
+                        {isReceiver &&
+                          sessionInfo?.id &&
+                          sessionInfo.status === 'SCHEDULED' && (
+                            <Pressable
+                              style={styles.completeButton}
+                              disabled={completingId !== null}
+                              onPress={() => handleCompleteSession(sessionInfo.id)}>
+                              <Ionicons
+                                name="checkmark-done-circle-outline"
+                                size={16}
+                                color="#FFFFFF"
+                              />
+                              <Text style={styles.completeButtonText}>
+                                {completingId === sessionInfo.id
+                                  ? 'Completing...'
+                                  : 'Mark Complete'}
+                              </Text>
+                            </Pressable>
+                          )}
+
                         {sessionInfo?.id && (
                           <Pressable
                             style={[
@@ -593,7 +672,7 @@ export default function SessionPage() {
                             ]}
                             disabled={isCancelling}
                             onPress={() =>
-                              handleCancelSession(sessionInfo.id, item.id)
+                              handleCancelSession(sessionInfo.id, item.id, sessionInfo.status)
                             }>
                             <Ionicons
                               name="close-circle-outline"
@@ -1071,6 +1150,21 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   joinButtonText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  completeButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#0F766E',
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  completeButtonText: {
     color: '#FFFFFF',
     fontWeight: '700',
     fontSize: 13,

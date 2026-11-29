@@ -196,17 +196,27 @@ export default function ManagePostPage() {
           finalSkillId = existingSkill.id;
           finalSkillName = existingSkill.name;
         } else {
-          const { data: newSkill, error: skillError } = await supabase
+          // Insert, then read the row back separately: asking the insert to
+          // return a row makes a successful write look like a failure when the
+          // database does not echo it back.
+          const { error: skillError } = await supabase
             .from('skills')
-            .insert({ name: trimmedSkill })
-            .select('id, name')
-            .single();
+            .insert({ name: trimmedSkill });
 
-          if (skillError || !newSkill) {
-            throw new Error(
-              skillError?.message || 'Could not create the new skill.'
-            );
+          if (skillError) {
+            throw new Error(skillError.message || 'Could not create the new skill.');
           }
+
+          const { data: createdSkill, error: lookupError } = await supabase
+            .from('skills')
+            .select('id, name')
+            .ilike('name', trimmedSkill)
+            .maybeSingle();
+
+          if (lookupError || !createdSkill) {
+            throw new Error(lookupError?.message || 'Could not read the new skill back.');
+          }
+          const newSkill = createdSkill;
 
           finalSkillId = newSkill.id;
           finalSkillName = newSkill.name;
