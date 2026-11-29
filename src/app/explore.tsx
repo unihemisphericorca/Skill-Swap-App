@@ -98,7 +98,10 @@ export default function ExplorePage() {
         .select(
           'id, user_id, skill_id, description, user:users!user_id(full_name, avatar_url), skill:skills!skill_id(name), proficiency_level, coin_request'
         )
-        .eq('type', 'OFFERED');
+        .eq('type', 'OFFERED')
+        // A screen shows the newest listings; it does not download the catalogue.
+        .order('id', { ascending: false })
+        .limit(100);
 
       if (error) {
         console.error('Failed to retrieve courses:', error.message);

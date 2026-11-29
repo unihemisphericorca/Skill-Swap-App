@@ -31,7 +31,8 @@ export async function loadMessages(
     .from('messages')
     .select('id, conversation_id, sender_id, receiver_id, content, is_read, created_at')
     .or(`sender_id.eq.${me},receiver_id.eq.${me}`)
-    .order('created_at', { ascending: true });
+    .order('created_at', { ascending: true })
+    .limit(500);
 
   if (error) return { data: null, error: error.message };
   return { data: (data ?? []) as DbMessage[], error: null };

@@ -502,6 +502,7 @@ export default function ManagePostPage() {
                 placeholderTextColor="#94A3B8"
                 value={skillNameInput}
                 onChangeText={handleSkillTextChange}
+                maxLength={60}
               />
 
               {/* Existing Skills Quick-Select */}
@@ -573,6 +574,7 @@ export default function ManagePostPage() {
                   placeholderTextColor="#94A3B8"
                   value={coinRequest}
                   onChangeText={setCoinRequest}
+                  maxLength={6}
                 />
                 <Text style={styles.coinSuffix}>coins</Text>
               </View>
@@ -585,6 +587,7 @@ export default function ManagePostPage() {
                 placeholderTextColor="#94A3B8"
                 value={description}
                 onChangeText={setDescription}
+                maxLength={500}
                 multiline
                 numberOfLines={3}
                 textAlignVertical="top"

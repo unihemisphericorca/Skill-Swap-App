@@ -49,7 +49,8 @@ export default function WalletPage() {
           .from('wallet_transactions')
           .select('id, amount, transaction_type, status, description, created_at')
           .eq('user_id', userId)
-          .order('id', { ascending: false }),
+          .order('id', { ascending: false })
+          .limit(200),
       ]);
 
       if (userRes.error) {
