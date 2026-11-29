@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import {
     ActivityIndicator,
+    Alert,
     Image,
     KeyboardAvoidingView,
     Platform,
@@ -17,6 +18,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/auth_context';
 import { supabase } from '../lib/supabase';
+import { formatMessageTime, groupMessagesByPartner, countUnread, loadMessages, sendMessage, markThreadRead } from '../lib/messaging';
 import Navigation from './navbar';
 
 interface ChatMessage {
@@ -59,10 +61,13 @@ export default function MessagePage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!userId) return;
+    const myId = userId;
+    if (!myId) return;
 
     async function loadConversations() {
       setLoading(true);
+      // A local number: the captured id is already known to be present.
+      const me: number = Number(myId);
 
       const { data, error } = await supabase
         .from('swap_requests')
@@ -75,7 +80,7 @@ export default function MessagePage() {
           receiver:users!receiver_id ( id, full_name, avatar_url ),
           skill:skills!requested_skill_id ( name )
         `)
-        .or(`requester_id.eq.${userId},receiver_id.eq.${userId}`)
+        .or(`requester_id.eq.${myId},receiver_id.eq.${myId}`)
         .in('status', ['ACCEPTED', 'PENDING'])
         .order('id', { ascending: false });
 
@@ -107,20 +112,27 @@ export default function MessagePage() {
           partnerAvatar: partner?.avatar_url,
           skillName,
           status: item.status,
-          unreadCount: idx === 0 ? 1 : 0,
-          messages: [
-            {
-              id: `welcome-${item.id}-1`,
-              sender_id: partnerId,
-              text:
-                item.status === 'ACCEPTED'
-                  ? `Hi! Excited for our ${skillName} session. Let me know what topics you want to cover first.`
-                  : `Hey! I saw the swap request for ${skillName}. Are you free this week?`,
-              timestamp: '10:15 AM',
-            },
-          ],
+          unreadCount: 0,
+          messages: [],
         });
       });
+
+      // Attach the stored conversation to each thread. Nothing is invented:
+      // a thread with no rows simply has no messages yet.
+      const { data: messageRows } = await loadMessages(me);
+      if (messageRows?.length) {
+        const grouped = groupMessagesByPartner(messageRows, me);
+        builtThreads.forEach((thread) => {
+          const rows = grouped[thread.partnerId] ?? [];
+          thread.messages = rows.map((row) => ({
+            id: String(row.id),
+            sender_id: row.sender_id,
+            text: row.content,
+            timestamp: formatMessageTime(row.created_at),
+          }));
+          thread.unreadCount = countUnread(rows, me);
+        });
+      }
 
       setThreads(builtThreads);
       setLoading(false);
@@ -134,6 +146,10 @@ export default function MessagePage() {
 
   function openThread(requestId: number) {
     setActiveRequestId(requestId);
+    const thread = threads.find((t) => t.requestId === requestId);
+    if (thread && userId && thread.unreadCount > 0) {
+      markThreadRead(userId, thread.partnerId);
+    }
     setThreads((prev) =>
       prev.map((t) =>
         t.requestId === requestId ? { ...t, unreadCount: 0 } : t
@@ -141,15 +157,23 @@ export default function MessagePage() {
     );
   }
 
-  function handleSendMessage() {
+  async function handleSendMessage() {
     const trimmed = draftText.trim();
     if (!trimmed || !activeThread || !userId) return;
 
+    const { data: saved, error } = await sendMessage(userId, activeThread.partnerId, trimmed);
+
+    if (error || !saved) {
+      const msg = `Could not send the message: ${error ?? 'unknown error'}`;
+      Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Error', msg);
+      return;
+    }
+
     const newMsg: ChatMessage = {
-      id: `msg-${Date.now()}`,
-      sender_id: userId,
-      text: trimmed,
-      timestamp: formatTime(),
+      id: String(saved.id),
+      sender_id: saved.sender_id,
+      text: saved.content,
+      timestamp: formatMessageTime(saved.created_at),
     };
 
     setThreads((prev) =>
