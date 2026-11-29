@@ -118,7 +118,7 @@ export default function WalletPage() {
           <Ionicons name="arrow-back-outline" size={22} color="#4C1D95" />
         </Pressable>
         <Text style={styles.title}>Wallet</Text>
-        <Pressable style={styles.iconButton}>
+        <Pressable style={styles.iconButton} onPress={() => router.push('/notifications')}>
           <Ionicons name="notifications-outline" size={22} color="#4C1D95" />
         </Pressable>
       </View>

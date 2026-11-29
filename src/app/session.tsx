@@ -1,4 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
+import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
     ActivityIndicator,
@@ -99,6 +100,7 @@ function getAvatarUri(name?: string, avatarUrl?: string | null): string {
 }
 
 export default function SessionPage() {
+  const router = useRouter();
   const { userId } = useAuth();
   const [requests, setRequests] = useState<SwapRequest[]>([]);
   const [reviewsBySession, setReviewsBySession] = useState<
@@ -448,7 +450,7 @@ export default function SessionPage() {
       {/* Centered Header with Right Notification Button */}
       <View style={styles.header}>
         <Text style={styles.title}>Sessions</Text>
-        <Pressable style={styles.iconButton}>
+        <Pressable style={styles.iconButton} onPress={() => router.push('/notifications')}>
           <Ionicons name="notifications-outline" size={22} color="#4C1D95" />
         </Pressable>
       </View>

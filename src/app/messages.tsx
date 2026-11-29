@@ -267,8 +267,8 @@ export default function MessagePage() {
         <View style={styles.chatHeader}>
   <View style={styles.chatPartnerInfo}>
     <Pressable
-      style={styles.iconButton}
-      onPress={() => router.push('/messages')}>
+      style={styles.backButton}
+      onPress={() => setActiveRequestId(null)}>
       <Ionicons name="arrow-back-outline" size={22} color="#4C1D95" />
     </Pressable>
 
@@ -294,12 +294,6 @@ export default function MessagePage() {
       </Text>
     </View>
   </View>
-
-  <Pressable
-    style={styles.videoButton}
-    onPress={() => router.push('/session')}>
-    <Ionicons name="videocam-outline" size={21} color="#7C3AED" />
-  </Pressable>
 </View>
 
         {/* Messages Feed + Input Bar */}
@@ -400,7 +394,7 @@ export default function MessagePage() {
       {/* Header */}
         <View style={styles.header}>
         <Text style={styles.title}>Messages</Text>
-        <Pressable style={styles.iconButton}>
+        <Pressable style={styles.iconButton} onPress={() => router.push('/notifications')}>
           <Ionicons name="notifications-outline" size={22} color="#4C1D95" />
         </Pressable>
       </View>
@@ -830,15 +824,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  videoButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#F3E8FF',
+  backButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#FAF5FF',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: '#DDD6FE',
+    borderColor: '#E9D5FF',
   },
   chatHeaderAvatar: {
     width: 44,
