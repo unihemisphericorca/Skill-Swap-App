@@ -1,6 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
+import type { ComponentRef } from 'react';
 import {
     ActivityIndicator,
     Image,
@@ -49,7 +50,7 @@ function formatTime(date: Date = new Date()): string {
 export default function MessagePage() {
   const { userId } = useAuth();
   const router = useRouter();
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
 
   const [threads, setThreads] = useState<ConversationThread[]>([]);
   const [activeRequestId, setActiveRequestId] = useState<number | null>(null);

@@ -19,6 +19,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/auth_context';
 import { supabase } from '../lib/supabase';
+import { parseCoins } from '../lib/rules';
 import Navigation from './navbar';
 
 interface UserPost {
@@ -168,8 +169,8 @@ export default function ManagePostPage() {
       return;
     }
 
-    const parsedCoins = Number(coinRequest);
-    if (Number.isNaN(parsedCoins) || parsedCoins < 0) {
+    const parsedCoins = parseCoins(coinRequest);
+    if (parsedCoins === null) {
       const msg = 'Please enter a valid number of coins (0 or more).';
       Platform.OS === 'web'
         ? window.alert(msg)

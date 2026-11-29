@@ -15,6 +15,7 @@ import {
     View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { canRespondToRequest } from '../lib/rules';
 import { useAuth } from '../context/auth_context';
 import { supabase } from '../lib/supabase';
 import Navigation from './navbar';
@@ -371,7 +372,7 @@ export default function SessionPage() {
       return sessionStatus === 'COMPLETED';
     }
     if (select === 2) {
-      return item.status === 'PENDING';
+      return canRespondToRequest(item.status);
     }
     return false;
   });
@@ -653,7 +654,7 @@ export default function SessionPage() {
                     )}
 
                     {/* Approve / Decline Actions on Request Tab */}
-                    {select === 2 && item.status === 'PENDING' && (
+                    {select === 2 && canRespondToRequest(item.status) && (
                       <View style={styles.actionRow}>
                         {isReceiver ? (
                           <>

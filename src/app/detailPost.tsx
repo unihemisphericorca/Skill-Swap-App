@@ -18,6 +18,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/auth_context';
 import { supabase } from '../lib/supabase';
+import { isFuture } from '../lib/rules';
 
 interface CourseDetailData {
   id: number;
@@ -248,6 +249,12 @@ export default function CourseDetailPage() {
     if (!scheduledDate) {
       const msg = 'Please enter a valid 24-hour time (e.g. 14:30).';
       Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Invalid Time', msg);
+      return;
+    }
+
+    if (!isFuture(scheduledDate)) {
+      const msg = 'Please choose a time in the future.';
+      Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Time already passed', msg);
       return;
     }
 

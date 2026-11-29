@@ -132,11 +132,7 @@ export default function LecturerProfilePage() {
           )
           .eq('reviewee_id', lecturerId)
           .order('created_at', { ascending: false }),
-        supabase
-          .from('swap_requests')
-          .select('id', { count: 'exact', head: true })
-          .eq('receiver_id', lecturerId)
-          .eq('status', 'ACCEPTED'),
+        supabase.rpc('tutor_accepted_count', { tutor_id: lecturerId }),
       ]);
 
       if (userRes.error) {
@@ -153,8 +149,8 @@ export default function LecturerProfilePage() {
         setReviews(reviewsRes.data as unknown as ReviewItem[]);
       }
 
-      if (!swapsRes.error && swapsRes.count !== null) {
-        setCompletedSessionsCount(swapsRes.count);
+      if (!swapsRes.error && swapsRes.data !== null && swapsRes.data !== undefined) {
+        setCompletedSessionsCount(Number(swapsRes.data as number));
       }
 
       setLoading(false);

@@ -1,10 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import { Platform } from 'react-native';
+import { SUPABASE_ANON_KEY, SUPABASE_URL } from './config';
 
-const supabaseUrl = 'https://dashxujeipsyqjizjqup.supabase.co';
-const supabaseAnonKey =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRhc2h4dWplaXBzeXFqaXpqcXVwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE1NDg2NzQsImV4cCI6MjEwNzEyNDY3NH0.Dqb95mpIWdhC5JXbk3be9LwCJzE9VhALHQOH555sEeU'; // keep your long key here
+const supabaseUrl = SUPABASE_URL;
+const supabaseAnonKey = SUPABASE_ANON_KEY;
 
 const CustomStorage = {
   getItem: async (key: string): Promise<string | null> => {

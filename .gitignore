@@ -41,3 +41,6 @@ example
 # generated native folders
 /ios
 /android
+
+# Personal working notes — kept out of the repository
+docs/PRESENTATION_GUIDE.md
