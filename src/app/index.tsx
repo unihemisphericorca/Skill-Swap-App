@@ -11,10 +11,12 @@ import {
     TextInput,
     View,
 } from 'react-native';
+import { useAuth } from '../context/auth_context';
 import { supabase } from '../lib/supabase';
 
 export default function LoginScreen() {
   const router = useRouter();
+  const { refreshUser } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullname, setFullname] = useState('');
@@ -54,6 +56,9 @@ export default function LoginScreen() {
         );
         return null;
       }
+
+      // The profile row exists now: load it so Home shows it straight away.
+      await refreshUser(data.user.id);
     }
 
     return data.user;
