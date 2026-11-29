@@ -19,6 +19,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/auth_context';
 import { supabase } from '../lib/supabase';
 import { formatMessageTime, groupMessagesByPartner, countUnread, loadMessages, sendMessage, markThreadRead } from '../lib/messaging';
+import type { DbMessage } from '../lib/messaging';
 import Navigation from './navbar';
 
 interface ChatMessage {
@@ -139,6 +140,61 @@ export default function MessagePage() {
     }
 
     loadConversations();
+  }, [userId]);
+
+  // Live updates: a message sent to me appears without reopening the screen.
+  // Refs keep the latest open thread and thread list visible to the listener.
+  const activeRequestRef = useRef<number | null>(null);
+  const threadsRef = useRef<ConversationThread[]>([]);
+  activeRequestRef.current = activeRequestId;
+  threadsRef.current = threads;
+
+  useEffect(() => {
+    if (!userId) return;
+    const me = Number(userId);
+
+    const channel = supabase
+      .channel(`messages-to-${me}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${me}` },
+        (payload) => {
+          const row = payload.new as DbMessage;
+          const incoming: ChatMessage = {
+            id: String(row.id),
+            sender_id: row.sender_id,
+            text: row.content,
+            timestamp: formatMessageTime(row.created_at),
+          };
+
+          const openThread = threadsRef.current.find(
+            (t) => t.requestId === activeRequestRef.current
+          );
+          const isOpen = openThread?.partnerId === row.sender_id;
+          if (isOpen) markThreadRead(me, row.sender_id);
+
+          setThreads((prev) =>
+            prev.map((t) => {
+              if (t.partnerId !== row.sender_id) return t;
+              if (t.messages.some((m) => m.id === incoming.id)) return t;
+              return {
+                ...t,
+                messages: [...t.messages, incoming],
+                unreadCount: isOpen ? 0 : t.unreadCount + 1,
+              };
+            })
+          );
+
+          if (isOpen) {
+            setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, [userId]);
 
   const activeThread =
