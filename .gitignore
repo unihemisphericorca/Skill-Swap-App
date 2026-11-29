@@ -44,3 +44,7 @@ example
 
 # Personal working notes — kept out of the repository
 docs/PRESENTATION_GUIDE.md
+
+# Working notes stay local — the repo holds code only
+docs/**/*.md
+docs/*.md
