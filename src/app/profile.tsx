@@ -42,7 +42,7 @@ function getAvatarUri(name?: string, avatarUrl?: string | null): string {
 }
 
 export default function Profile() {
-  const { userId } = useAuth();
+  const { userId, session } = useAuth();
   const router = useRouter();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [skills, setSkills] = useState<UserSkillItem[]>([]);
@@ -56,7 +56,8 @@ export default function Profile() {
       const [profileRes, skillsRes] = await Promise.all([
         supabase
           .from('users')
-          .select('full_name, email, bio, coin_balance, trust_rating, avatar_url')
+          // Emails are private in the database; your own comes from your login.
+          .select('full_name, bio, coin_balance, trust_rating, avatar_url')
           .eq('id', userId)
           .maybeSingle(),
         supabase
@@ -71,7 +72,11 @@ export default function Profile() {
       if (profileRes.error) {
         console.error('Failed to retrieve profile:', profileRes.error.message);
       } else {
-        setProfile(profileRes.data);
+        setProfile(
+          profileRes.data
+            ? ({ ...profileRes.data, email: session?.user.email ?? '' } as UserProfile)
+            : null
+        );
       }
 
       if (skillsRes.error) {
@@ -84,7 +89,7 @@ export default function Profile() {
     }
 
     retrieveProfileAndSkills();
-  }, [userId]);
+  }, [userId, session?.user.email]);
 
   async function handleSignOut() {
     await supabase.auth.signOut();

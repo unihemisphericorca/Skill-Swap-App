@@ -114,7 +114,7 @@ export default function LecturerProfilePage() {
       const [userRes, coursesRes, reviewsRes, swapsRes] = await Promise.all([
         supabase
           .from('users')
-          .select('id, full_name, email, avatar_url, bio, created_at')
+          .select('id, full_name, avatar_url, bio, created_at')
           .eq('id', lecturerId)
           .maybeSingle(),
         supabase

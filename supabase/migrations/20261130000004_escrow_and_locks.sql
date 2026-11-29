@@ -13,6 +13,9 @@
 --      should not (e.g. mark its own request ACCEPTED or a session COMPLETED).
 --   4. A message can only go to the other person in its conversation.
 --   5. New messages are pushed to the app live (Supabase Realtime).
+--   6. Extra locks: other people's emails are hidden, prices and ratings must
+--      be sensible, trust rating and message text cannot be edited, and the
+--      tutor's "Swaps" count includes finished lessons.
 --
 -- All or nothing: if any line fails, nothing changes. Undo is at the bottom.
 -- =============================================================================
@@ -64,6 +67,9 @@ begin
    order by o.id desc
    limit 1;
   v_price := coalesce(v_price, 0);
+  if v_price < 0 then
+    raise exception 'This lesson has an invalid price.' using errcode = 'P0001';
+  end if;
 
   select coalesce(coin_balance, 0) into v_balance
     from public.users where id = v_request.requester_id for update;
@@ -192,6 +198,7 @@ begin
   if public.is_app_caller() then
     if tg_op = 'INSERT' then
       new.coin_balance := 50;
+      new.trust_rating := null; -- earned from reviews, not chosen at sign-up
     elsif new.coin_balance is distinct from old.coin_balance then
       raise exception 'Coin balances can only change through a lesson.' using errcode = '42501';
     end if;
@@ -349,6 +356,86 @@ begin
   end if;
 end $$;
 
+-- -----------------------------------------------------------------------------
+-- 6. Extra locks.
+-- -----------------------------------------------------------------------------
+
+-- 6a. Emails are private. Signed-in users can still read the public profile
+--     columns (names, avatars, bios on listings); the app reads your own email
+--     from your login instead. Profiles can only change name, bio and avatar,
+--     so trust_rating cannot be edited by its owner.
+revoke select, update on public.users from authenticated;
+grant select (id, auth_id, full_name, bio, avatar_url, coin_balance, trust_rating, created_at)
+  on public.users to authenticated;
+grant update (full_name, bio, avatar_url) on public.users to authenticated;
+
+-- 6b. Prices cannot be negative (a negative price would create coins).
+--     NOT VALID: checks new and changed rows, leaves existing rows alone.
+alter table public.offered_skills drop constraint if exists offered_skills_price_not_negative;
+alter table public.offered_skills
+  add constraint offered_skills_price_not_negative check (coin_request >= 0) not valid;
+
+-- 6c. Reviews: rating 1 to 5, and only about the other person in the lesson.
+alter table public.reviews drop constraint if exists reviews_rating_1_to_5;
+alter table public.reviews
+  add constraint reviews_rating_1_to_5 check (rating between 1 and 5) not valid;
+
+create or replace function public.guard_review()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_session public.sessions;
+  v_request public.swap_requests;
+begin
+  select * into v_session from public.sessions where id = new.session_id;
+
+  if v_session is null or v_session.status <> 'COMPLETED' then
+    raise exception 'Only a completed lesson can be reviewed.' using errcode = 'P0001';
+  end if;
+
+  select * into v_request from public.swap_requests where id = v_session.swap_request_id;
+
+  if new.reviewer_id not in (v_request.requester_id, v_request.receiver_id) then
+    raise exception 'Only the two participants can review this lesson.' using errcode = 'P0001';
+  end if;
+  if new.reviewee_id is distinct from (
+       case when new.reviewer_id = v_request.requester_id
+            then v_request.receiver_id else v_request.requester_id end) then
+    raise exception 'A review must be about the other person in the lesson.' using errcode = 'P0001';
+  end if;
+  if new.rating is null or new.rating not between 1 and 5 then
+    raise exception 'A rating must be from 1 to 5.' using errcode = 'P0001';
+  end if;
+
+  return new;
+end;
+$$;
+
+-- 6d. Messages: the receiver may only mark them read, not rewrite them.
+--     Conversations: only the last-message preview can change, not who is in it.
+revoke update on public.messages from authenticated;
+grant update (is_read) on public.messages to authenticated;
+revoke update on public.conversations from authenticated;
+grant update (last_message, last_message_at) on public.conversations to authenticated;
+
+-- 6e. The tutor's "Swaps" count includes finished lessons, so it no longer
+--     drops when a lesson is marked complete.
+create or replace function public.tutor_accepted_count(tutor_id integer)
+returns bigint
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select count(*)
+    from public.swap_requests r
+   where r.receiver_id = tutor_id
+     and r.status in ('ACCEPTED', 'COMPLETED')
+$$;
+
 -- Permissions for the new and replaced functions.
 revoke all on function public.accept_request(integer, text) from public;
 revoke all on function public.complete_session(integer) from public;
@@ -379,7 +466,13 @@ select 'FILE 4 OK' as result;
 --   drop function if exists public.sessions_guard();
 --   drop function if exists public.messages_guard();
 --   grant insert, update, delete on public.wallet_transactions to authenticated;
+--   grant select, update on public.users to authenticated;
+--   grant update on public.messages to authenticated;
+--   grant update on public.conversations to authenticated;
+--   alter table public.offered_skills drop constraint if exists offered_skills_price_not_negative;
+--   alter table public.reviews drop constraint if exists reviews_rating_1_to_5;
 --   alter publication supabase_realtime drop table public.messages;
 --   commit;
---   -- then re-run file 2 to restore the original accept/complete functions
+--   -- then re-run file 1 (Swaps count) and file 2 (accept/complete/review
+--   -- functions) to restore the originals
 -- =============================================================================
