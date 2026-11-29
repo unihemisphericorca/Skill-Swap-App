@@ -146,8 +146,10 @@ export default function MessagePage() {
   // Refs keep the latest open thread and thread list visible to the listener.
   const activeRequestRef = useRef<number | null>(null);
   const threadsRef = useRef<ConversationThread[]>([]);
-  activeRequestRef.current = activeRequestId;
-  threadsRef.current = threads;
+  useEffect(() => {
+    activeRequestRef.current = activeRequestId;
+    threadsRef.current = threads;
+  }, [activeRequestId, threads]);
 
   useEffect(() => {
     if (!userId) return;
