@@ -82,7 +82,8 @@ export default function MessagePage() {
           skill:skills!requested_skill_id ( name )
         `)
         .or(`requester_id.eq.${myId},receiver_id.eq.${myId}`)
-        .in('status', ['ACCEPTED', 'PENDING'])
+        // COMPLETED too, so the chat stays after a lesson is marked complete.
+        .in('status', ['ACCEPTED', 'PENDING', 'COMPLETED'])
         .order('id', { ascending: false });
 
       if (error) {
