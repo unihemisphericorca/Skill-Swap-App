@@ -114,7 +114,7 @@ export default function LecturerProfilePage() {
       const [userRes, coursesRes, reviewsRes, swapsRes] = await Promise.all([
         supabase
           .from('users')
-          .select('id, full_name, email, avatar_url, bio, created_at')
+          .select('id, full_name, avatar_url, bio, created_at')
           .eq('id', lecturerId)
           .maybeSingle(),
         supabase
@@ -176,7 +176,7 @@ export default function LecturerProfilePage() {
           <Ionicons name="arrow-back-outline" size={22} color="#4C1D95" />
         </Pressable>
         <Text style={styles.title}>Courses</Text>
-        <Pressable style={styles.iconButton}>
+        <Pressable style={styles.iconButton} onPress={() => router.push('/notifications')}>
           <Ionicons name="notifications-outline" size={22} color="#4C1D95" />
         </Pressable>
       </View>

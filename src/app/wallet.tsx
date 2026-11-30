@@ -82,6 +82,17 @@ export default function WalletPage() {
     );
   };
 
+  // REFUNDED / CANCELLED rows never moved coins for good (the hold was given
+  // back or the payout called off), so they count as neither earned nor spent.
+  const isClosed = (status?: string) => {
+    const upper = (status ?? '').toUpperCase();
+    return upper === 'REFUNDED' || upper === 'CANCELLED';
+  };
+  const isSettled = (status?: string) => {
+    const upper = (status ?? '').toUpperCase();
+    return upper === 'COMPLETED' || upper === 'EARNED' || upper === 'SPENT';
+  };
+
   const pendingTransactions = transactions.filter(
     (tx) => tx.status?.toUpperCase() === 'PENDING'
   );
@@ -94,6 +105,7 @@ export default function WalletPage() {
   const filteredTransactions = transactions.filter((tx) => {
     if (filter === 'ALL') return true;
     if (filter === 'PENDING') return tx.status?.toUpperCase() === 'PENDING';
+    if (isClosed(tx.status)) return false;
     const credit = isCreditType(tx.transaction_type) || tx.amount > 0;
     return filter === 'CREDIT' ? credit : !credit;
   });
@@ -106,7 +118,7 @@ export default function WalletPage() {
           <Ionicons name="arrow-back-outline" size={22} color="#4C1D95" />
         </Pressable>
         <Text style={styles.title}>Wallet</Text>
-        <Pressable style={styles.iconButton}>
+        <Pressable style={styles.iconButton} onPress={() => router.push('/notifications')}>
           <Ionicons name="notifications-outline" size={22} color="#4C1D95" />
         </Pressable>
       </View>
@@ -302,6 +314,7 @@ export default function WalletPage() {
               const isPositive =
                 isCreditType(tx.transaction_type) && tx.amount >= 0;
               const isPending = tx.status?.toUpperCase() === 'PENDING';
+              const closed = isClosed(tx.status);
               const displayAmount = Math.abs(tx.amount ?? 0);
 
               return (
@@ -350,14 +363,18 @@ export default function WalletPage() {
                       <View
                         style={[
                           styles.statusPill,
-                          tx.status?.toUpperCase() === 'COMPLETED'
+                          closed
+                            ? styles.closedPill
+                            : isSettled(tx.status)
                             ? styles.completedPill
                             : styles.pendingPill,
                         ]}>
                         <Text
                           style={[
                             styles.statusText,
-                            tx.status?.toUpperCase() === 'COMPLETED'
+                            closed
+                              ? styles.closedText
+                              : isSettled(tx.status)
                               ? styles.completedText
                               : styles.pendingText,
                           ]}>
@@ -371,9 +388,17 @@ export default function WalletPage() {
                     <Text
                       style={[
                         styles.txAmount,
-                        isPositive ? styles.creditAmount : styles.debitAmount,
+                        closed
+                          ? styles.closedAmount
+                          : isPositive
+                          ? styles.creditAmount
+                          : styles.debitAmount,
                       ]}>
-                      {isPositive ? `+${displayAmount}` : `-${displayAmount}`}
+                      {closed
+                        ? `${displayAmount}`
+                        : isPositive
+                        ? `+${displayAmount}`
+                        : `-${displayAmount}`}
                     </Text>
                     <Text style={styles.txCoinLabel}>coins</Text>
                   </View>
@@ -739,6 +764,16 @@ const styles = StyleSheet.create({
   },
   pendingText: {
     color: '#B45309',
+  },
+  closedPill: {
+    backgroundColor: '#F3F4F6',
+  },
+  closedText: {
+    color: '#6B7280',
+  },
+  closedAmount: {
+    color: '#9CA3AF',
+    textDecorationLine: 'line-through',
   },
   txRight: {
     alignItems: 'flex-end',

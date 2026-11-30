@@ -3,18 +3,31 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
-    ActivityIndicator,
-    Image,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Text,
-    View,
+  ActivityIndicator,
+  Alert,
+  Image,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/auth_context';
 import { supabase } from '../lib/supabase';
 import Navigation from './navbar';
+
+// Alert.alert does nothing on the web build, so show a browser alert there.
+function showMessage(title: string, message: string) {
+  if (Platform.OS === 'web') {
+    window.alert(message);
+  } else {
+    Alert.alert(title, message);
+  }
+}
 
 interface UserProfile {
   full_name: string;
@@ -27,6 +40,7 @@ interface UserProfile {
 
 interface UserSkillItem {
   id: number;
+  skill_id: number;
   type: 'OFFERED' | 'WANTED';
   proficiency_level: string | null;
   coin_request: number | null;
@@ -35,6 +49,13 @@ interface UserSkillItem {
   } | null;
 }
 
+interface CatalogSkill {
+  id: number;
+  name: string;
+}
+
+const PROFICIENCY_LEVELS = ['Beginner', 'Intermediate', 'Advanced'];
+
 function getAvatarUri(name?: string, avatarUrl?: string | null): string {
   if (avatarUrl && avatarUrl.trim().length > 0) return avatarUrl;
   const encoded = encodeURIComponent(name || 'User');
@@ -42,36 +63,61 @@ function getAvatarUri(name?: string, avatarUrl?: string | null): string {
 }
 
 export default function Profile() {
-  const { userId } = useAuth();
+  const { userId, session } = useAuth();
   const router = useRouter();
+
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [skills, setSkills] = useState<UserSkillItem[]>([]);
+  const [catalogSkills, setCatalogSkills] = useState<CatalogSkill[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Bio editing state
+  const [isEditingBio, setIsEditingBio] = useState(false);
+  const [bioDraft, setBioDraft] = useState('');
+  const [savingBio, setSavingBio] = useState(false);
+
+  // Skill modal state ('OFFERED' | 'WANTED' | null)
+  const [editingSkillType, setEditingSkillType] = useState<'OFFERED' | 'WANTED' | null>(null);
+  const [selectedSkillId, setSelectedSkillId] = useState<number | null>(null);
+  const [skillSearchText, setSkillSearchText] = useState('');
+  const [selectedLevel, setSelectedLevel] = useState<string>('Intermediate');
+  const [coinRequestDraft, setCoinRequestDraft] = useState('20');
+  const [savingSkill, setSavingSkill] = useState(false);
 
   useEffect(() => {
     if (!userId) return;
 
     async function retrieveProfileAndSkills() {
       setLoading(true);
-      const [profileRes, skillsRes] = await Promise.all([
+      const [profileRes, skillsRes, catalogRes] = await Promise.all([
         supabase
           .from('users')
-          .select('full_name, email, bio, coin_balance, trust_rating, avatar_url')
+          // Emails are private in the database; your own comes from your login.
+          .select('full_name, bio, coin_balance, trust_rating, avatar_url')
           .eq('id', userId)
           .maybeSingle(),
         supabase
           .from('offered_skills')
           .select(
-            'id, type, proficiency_level, coin_request, skill:skills!skill_id(name)'
+            'id, skill_id, type, proficiency_level, coin_request, skill:skills!skill_id(name)'
           )
           .eq('user_id', userId)
           .order('id', { ascending: false }),
+        supabase
+          .from('skills')
+          .select('id, name')
+          .order('name', { ascending: true }),
       ]);
 
       if (profileRes.error) {
         console.error('Failed to retrieve profile:', profileRes.error.message);
       } else {
-        setProfile(profileRes.data);
+        setProfile(
+          profileRes.data
+            ? ({ ...profileRes.data, email: session?.user.email ?? '' } as UserProfile)
+            : null
+        );
+        setBioDraft(profileRes.data?.bio ?? '');
       }
 
       if (skillsRes.error) {
@@ -80,11 +126,133 @@ export default function Profile() {
         setSkills((skillsRes.data as unknown as UserSkillItem[]) || []);
       }
 
+      if (!catalogRes.error && catalogRes.data) {
+        setCatalogSkills(catalogRes.data);
+      }
+
       setLoading(false);
     }
 
     retrieveProfileAndSkills();
-  }, [userId]);
+  }, [userId, session?.user.email]);
+
+  async function handleSaveBio() {
+    if (!userId) return;
+    setSavingBio(true);
+    const trimmedBio = bioDraft.trim();
+
+    const { error } = await supabase
+      .from('users')
+      .update({ bio: trimmedBio })
+      .eq('id', userId);
+
+    setSavingBio(false);
+
+    if (error) {
+      showMessage('Update Failed', error.message);
+      return;
+    }
+
+    setProfile((prev) => (prev ? { ...prev, bio: trimmedBio } : prev));
+    setIsEditingBio(false);
+  }
+
+  function openSkillModal(type: 'OFFERED' | 'WANTED') {
+    setEditingSkillType(type);
+    setSelectedSkillId(null);
+    setSkillSearchText('');
+    setSelectedLevel('Intermediate');
+    setCoinRequestDraft('20');
+  }
+
+  async function handleAddSkill() {
+    if (!userId || !editingSkillType) return;
+
+    const cleanName = skillSearchText.trim();
+    if (!selectedSkillId && cleanName.length === 0) {
+      showMessage('Enter a Skill', 'Please type or select a skill name.');
+      return;
+    }
+
+    let targetSkillId = selectedSkillId;
+    let targetSkillName =
+      catalogSkills.find((s) => s.id === selectedSkillId)?.name ?? cleanName;
+
+    setSavingSkill(true);
+
+    // If no suggestion chip was tapped, match existing catalog case-insensitively or create a new skill
+    if (!targetSkillId) {
+      const existing = catalogSkills.find(
+        (s) => s.name.toLowerCase() === cleanName.toLowerCase()
+      );
+
+      if (existing) {
+        targetSkillId = existing.id;
+        targetSkillName = existing.name;
+      } else {
+        const { data: insertedSkill, error: insertSkillErr } = await supabase
+          .from('skills')
+          .insert({ name: cleanName })
+          .select('id, name')
+          .single();
+
+        if (insertSkillErr || !insertedSkill) {
+          setSavingSkill(false);
+          showMessage('Error', insertSkillErr?.message || 'Could not create skill.');
+          return;
+        }
+
+        targetSkillId = insertedSkill.id;
+        targetSkillName = insertedSkill.name;
+        setCatalogSkills((prev) => [...prev, insertedSkill]);
+      }
+    }
+
+    const coinValue =
+      editingSkillType === 'OFFERED' ? Math.max(0, Math.floor(Number(coinRequestDraft) || 0)) : null;
+
+    const { data: newRow, error: linkErr } = await supabase
+      .from('offered_skills')
+      .insert({
+        user_id: userId,
+        skill_id: targetSkillId,
+        type: editingSkillType,
+        proficiency_level: selectedLevel,
+        coin_request: coinValue,
+      })
+      .select('id, skill_id, type, proficiency_level, coin_request')
+      .single();
+
+    setSavingSkill(false);
+
+    if (linkErr || !newRow) {
+      showMessage('Save Failed', linkErr?.message || 'Could not save skill.');
+      return;
+    }
+
+    const hydratedRow: UserSkillItem = {
+      ...(newRow as UserSkillItem),
+      skill: { name: targetSkillName },
+    };
+
+    setSkills((prev) => [hydratedRow, ...prev]);
+    setSelectedSkillId(null);
+    setSkillSearchText('');
+  }
+
+  async function handleRemoveSkill(rowId: number) {
+    const { error } = await supabase
+      .from('offered_skills')
+      .delete()
+      .eq('id', rowId);
+
+    if (error) {
+      showMessage('Remove Failed', error.message);
+      return;
+    }
+
+    setSkills((prev) => prev.filter((item) => item.id !== rowId));
+  }
 
   async function handleSignOut() {
     await supabase.auth.signOut();
@@ -98,12 +266,30 @@ export default function Profile() {
     (s) => s.type?.toUpperCase() === 'WANTED'
   );
 
+  const modalSkillsList =
+    editingSkillType === 'OFFERED' ? offeredSkills : wantedSkills;
+
+  // Live autocomplete matches as user types
+  const normalizedQuery = skillSearchText.trim().toLowerCase();
+  const matchingCatalogSkills =
+    normalizedQuery.length === 0
+      ? []
+      : catalogSkills
+          .filter((cat) => cat.name.toLowerCase().includes(normalizedQuery))
+          .slice(0, 6);
+
+  const hasExactCatalogMatch = catalogSkills.some(
+    (cat) => cat.name.toLowerCase() === normalizedQuery
+  );
+
   return (
     <SafeAreaView style={styles.screen} edges={['top']}>
       {/* Centered Header */}
       <View style={styles.header}>
         <Text style={styles.title}>Profile</Text>
-        <Pressable style={styles.iconButton}>
+        <Pressable
+          style={styles.iconButton}
+          onPress={() => router.push('/notifications')}>
           <Ionicons name="notifications-outline" size={22} color="#4C1D95" />
         </Pressable>
       </View>
@@ -123,7 +309,7 @@ export default function Profile() {
           </View>
         ) : (
           <>
-            {/* Profile Hero Card with Cover Illustration & Ringed Avatar */}
+            {/* Profile Hero Card */}
             <View style={styles.profileHeroCard}>
               <View style={styles.coverBanner}>
                 <Image
@@ -153,7 +339,7 @@ export default function Profile() {
               <Text style={styles.email}>{profile.email}</Text>
             </View>
 
-            {/* Stats Row: Deep Purple Skill Coins & Lavender Trust Rating */}
+            {/* Stats Row */}
             <View style={styles.statsRow}>
               <View style={styles.coinStatCard}>
                 <MaterialCommunityIcons
@@ -205,23 +391,68 @@ export default function Profile() {
               </View>
             </View>
 
-            {/* Bio Card */}
+            {/* Editable Bio Card */}
             <View style={styles.card}>
-              <View style={styles.bioHeaderRow}>
-                <View style={styles.bioIconCircle}>
-                  <Ionicons
-                    name="person-circle-outline"
-                    size={18}
-                    color="#7C3AED"
-                  />
+              <View style={styles.skillSectionHeader}>
+                <View style={styles.bioHeaderRowNoMargin}>
+                  <View style={styles.bioIconCircle}>
+                    <Ionicons
+                      name="person-circle-outline"
+                      size={18}
+                      color="#7C3AED"
+                    />
+                  </View>
+                  <Text style={styles.sectionLabel}>About Me</Text>
                 </View>
-                <Text style={styles.sectionLabel}>About Me</Text>
+
+                {!isEditingBio && (
+                  <Pressable
+                    style={styles.cardEditBtn}
+                    onPress={() => {
+                      setBioDraft(profile.bio ?? '');
+                      setIsEditingBio(true);
+                    }}
+                    hitSlop={6}>
+                    <Ionicons name="pencil-outline" size={15} color="#7C3AED" />
+                  </Pressable>
+                )}
               </View>
-              <Text style={styles.bioText}>
-                {profile.bio && profile.bio.trim().length > 0
-                  ? profile.bio
-                  : 'No bio added yet.'}
-              </Text>
+
+              {isEditingBio ? (
+                <View style={styles.editBioContainer}>
+                  <TextInput
+                    style={styles.bioInput}
+                    multiline
+                    numberOfLines={3}
+                    placeholder="Write a short bio about your skills and learning goals..."
+                    placeholderTextColor="#94A3B8"
+                    value={bioDraft}
+                    onChangeText={setBioDraft}
+                  />
+                  <View style={styles.editActionRow}>
+                    <Pressable
+                      style={styles.cancelEditBtn}
+                      onPress={() => setIsEditingBio(false)}
+                      disabled={savingBio}>
+                      <Text style={styles.cancelEditText}>Cancel</Text>
+                    </Pressable>
+                    <Pressable
+                      style={styles.saveEditBtn}
+                      onPress={handleSaveBio}
+                      disabled={savingBio}>
+                      <Text style={styles.saveEditText}>
+                        {savingBio ? 'Saving...' : 'Save'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : (
+                <Text style={styles.bioText}>
+                  {profile.bio && profile.bio.trim().length > 0
+                    ? profile.bio
+                    : 'No bio added yet.'}
+                </Text>
+              )}
             </View>
 
             {/* Skills Offered Card */}
@@ -237,9 +468,10 @@ export default function Profile() {
                 </View>
 
                 <Pressable
-                  onPress={() => router.push('/post')}
+                  style={styles.cardEditBtn}
+                  onPress={() => openSkillModal('OFFERED')}
                   hitSlop={6}>
-                  <Text style={styles.manageLink}>Manage</Text>
+                  <Ionicons name="pencil-outline" size={15} color="#7C3AED" />
                 </Pressable>
               </View>
 
@@ -282,6 +514,13 @@ export default function Profile() {
                     Skills Wanted ({wantedSkills.length})
                   </Text>
                 </View>
+
+                <Pressable
+                  style={styles.cardEditWantedBtn}
+                  onPress={() => openSkillModal('WANTED')}
+                  hitSlop={6}>
+                  <Ionicons name="pencil-outline" size={15} color="#B45309" />
+                </Pressable>
               </View>
 
               {wantedSkills.length === 0 ? (
@@ -319,6 +558,172 @@ export default function Profile() {
           </>
         )}
       </ScrollView>
+
+      {/* Edit Skills Modal with Live Autocomplete */}
+      <Modal
+        visible={editingSkillType !== null}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setEditingSkillType(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {editingSkillType === 'OFFERED'
+                  ? 'Edit Skills Offered'
+                  : 'Edit Skills Wanted'}
+              </Text>
+              <Pressable onPress={() => setEditingSkillType(null)}>
+                <Ionicons name="close" size={24} color="#4C1D95" />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled">
+              {/* Current Skills List with Remove Button */}
+              <Text style={styles.modalSubLabel}>Current Skills</Text>
+              {modalSkillsList.length === 0 ? (
+                <Text style={styles.emptySkillText}>None added yet.</Text>
+              ) : (
+                <View style={styles.modalChipList}>
+                  {modalSkillsList.map((item) => (
+                    <View key={item.id} style={styles.modalRemovableChip}>
+                      <Text style={styles.offeredSkillName}>
+                        {item.skill?.name ?? 'Skill'}
+                        {item.proficiency_level ? ` (${item.proficiency_level})` : ''}
+                      </Text>
+                      <Pressable
+                        onPress={() => handleRemoveSkill(item.id)}
+                        hitSlop={6}>
+                        <Ionicons name="close-circle" size={18} color="#DC2626" />
+                      </Pressable>
+                    </View>
+                  ))}
+                </View>
+              )}
+
+              {/* Search / Type Skill Input */}
+              <Text style={[styles.modalSubLabel, { marginTop: 16 }]}>
+                Search or Type a Skill
+              </Text>
+              <View style={styles.searchInputWrap}>
+                <Ionicons name="search-outline" size={18} color="#7C3AED" />
+                <TextInput
+                  style={styles.modalSearchInput}
+                  placeholder="Type a skill (e.g. Python, Guitar, UI Design)..."
+                  placeholderTextColor="#94A3B8"
+                  value={skillSearchText}
+                  onChangeText={(txt) => {
+                    setSkillSearchText(txt);
+                    setSelectedSkillId(null);
+                  }}
+                />
+                {skillSearchText.length > 0 && (
+                  <Pressable
+                    onPress={() => {
+                      setSkillSearchText('');
+                      setSelectedSkillId(null);
+                    }}>
+                    <Ionicons name="close-circle" size={18} color="#94A3B8" />
+                  </Pressable>
+                )}
+              </View>
+
+              {/* Live Relevant Suggestions Dropdown */}
+              {normalizedQuery.length > 0 && (
+                <View style={styles.suggestionsBox}>
+                  {matchingCatalogSkills.map((cat) => {
+                    const isSelected = selectedSkillId === cat.id;
+                    return (
+                      <Pressable
+                        key={cat.id}
+                        onPress={() => {
+                          setSelectedSkillId(cat.id);
+                          setSkillSearchText(cat.name);
+                        }}
+                        style={[
+                          styles.suggestionRow,
+                          isSelected && styles.suggestionRowActive,
+                        ]}>
+                        <Ionicons
+                          name={isSelected ? 'checkmark-circle' : 'sparkles-outline'}
+                          size={16}
+                          color="#7C3AED"
+                        />
+                        <Text style={styles.suggestionText}>{cat.name}</Text>
+                      </Pressable>
+                    );
+                  })}
+
+                  {!hasExactCatalogMatch && (
+                    <View style={styles.newSkillHintRow}>
+                      <Ionicons name="add-circle-outline" size={16} color="#5B21B6" />
+                      <Text style={styles.newSkillHintText}>
+                        Will add &quot;{skillSearchText.trim()}&quot; as a new skill
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              )}
+
+              {/* Proficiency Level */}
+              <Text style={[styles.modalSubLabel, { marginTop: 14 }]}>
+                Proficiency Level
+              </Text>
+              <View style={styles.levelRow}>
+                {PROFICIENCY_LEVELS.map((lvl) => {
+                  const active = selectedLevel === lvl;
+                  return (
+                    <Pressable
+                      key={lvl}
+                      onPress={() => setSelectedLevel(lvl)}
+                      style={[
+                        styles.levelSelectBtn,
+                        active && styles.levelSelectBtnActive,
+                      ]}>
+                      <Text
+                        style={[
+                          styles.levelSelectText,
+                          active && styles.levelSelectTextActive,
+                        ]}>
+                        {lvl}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {/* Optional Coin Rate for Offered Skills */}
+              {editingSkillType === 'OFFERED' && (
+                <>
+                  <Text style={[styles.modalSubLabel, { marginTop: 14 }]}>
+                    Skill Coins per Session
+                  </Text>
+                  <TextInput
+                    style={styles.modalInput}
+                    keyboardType="numeric"
+                    placeholder="20"
+                    placeholderTextColor="#94A3B8"
+                    value={coinRequestDraft}
+                    onChangeText={setCoinRequestDraft}
+                  />
+                </>
+              )}
+
+              <Pressable
+                style={[styles.addSkillBtn, savingSkill && { opacity: 0.6 }]}
+                onPress={handleAddSkill}
+                disabled={savingSkill}>
+                <Ionicons name="add-circle-outline" size={20} color="#FFFFFF" />
+                <Text style={styles.addSkillBtnText}>
+                  {savingSkill ? 'Adding...' : 'Add Skill'}
+                </Text>
+              </Pressable>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       <Navigation />
     </SafeAreaView>
@@ -553,12 +958,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E9D5FF',
   },
-  bioHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 10,
-  },
   bioHeaderRowNoMargin: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -600,10 +999,62 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 12,
   },
-  manageLink: {
-    fontSize: 12.5,
+  cardEditBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#F3E8FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardEditWantedBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#FEF3C7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  editBioContainer: {
+    gap: 10,
+  },
+  bioInput: {
+    backgroundColor: '#FAF5FF',
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    borderRadius: 12,
+    padding: 12,
+    fontSize: 14,
+    color: '#1E1B4B',
+    minHeight: 80,
+    textAlignVertical: 'top',
+  },
+  editActionRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  cancelEditBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: '#F3F4F6',
+  },
+  cancelEditText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#4B5563',
+  },
+  saveEditBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: '#7C3AED',
+  },
+  saveEditText: {
+    fontSize: 13,
     fontWeight: '700',
-    color: '#7C3AED',
+    color: '#FFFFFF',
   },
   skillChipWrap: {
     flexDirection: 'row',
@@ -637,20 +1088,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#6D28D9',
     textTransform: 'capitalize',
-  },
-  coinMiniBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-    backgroundColor: '#4C1D95',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  coinMiniText: {
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: '#FFFFFF',
   },
   wantedSkillChip: {
     flexDirection: 'row',
@@ -704,5 +1141,158 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: '#DC2626',
+  },
+  // Modal Styles
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(30, 27, 75, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    maxHeight: '85%',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#1E1B4B',
+  },
+  modalSubLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#5B21B6',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginBottom: 8,
+  },
+  modalChipList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  modalRemovableChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FAF5FF',
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 12,
+  },
+  searchInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FAF5FF',
+    borderWidth: 1,
+    borderColor: '#E9D5FF',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    height: 46,
+  },
+  modalSearchInput: {
+    flex: 1,
+    fontSize: 14,
+    color: '#1E1B4B',
+  },
+  suggestionsBox: {
+    marginTop: 6,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#DDD6FE',
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  suggestionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F3E8FF',
+  },
+  suggestionRowActive: {
+    backgroundColor: '#F3E8FF',
+  },
+  suggestionText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#1E1B4B',
+  },
+  newSkillHintRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: '#FAF5FF',
+  },
+  newSkillHintText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#5B21B6',
+  },
+  modalInput: {
+    backgroundColor: '#FAF5FF',
+    borderWidth: 1,
+    borderColor: '#E9D5FF',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    height: 44,
+    fontSize: 14,
+    color: '#1E1B4B',
+  },
+  levelRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  levelSelectBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: '#FAF5FF',
+    borderWidth: 1,
+    borderColor: '#E9D5FF',
+    alignItems: 'center',
+  },
+  levelSelectBtnActive: {
+    backgroundColor: '#7C3AED',
+    borderColor: '#7C3AED',
+  },
+  levelSelectText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#4C1D95',
+  },
+  levelSelectTextActive: {
+    color: '#FFFFFF',
+  },
+  addSkillBtn: {
+    marginTop: 18,
+    marginBottom: 12,
+    backgroundColor: '#7C3AED',
+    borderRadius: 14,
+    paddingVertical: 13,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  addSkillBtnText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
   },
 });

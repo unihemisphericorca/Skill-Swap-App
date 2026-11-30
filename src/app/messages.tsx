@@ -19,6 +19,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/auth_context';
 import { supabase } from '../lib/supabase';
 import { formatMessageTime, groupMessagesByPartner, countUnread, loadMessages, sendMessage, markThreadRead } from '../lib/messaging';
+import type { DbMessage } from '../lib/messaging';
 import Navigation from './navbar';
 
 interface ChatMessage {
@@ -81,7 +82,8 @@ export default function MessagePage() {
           skill:skills!requested_skill_id ( name )
         `)
         .or(`requester_id.eq.${myId},receiver_id.eq.${myId}`)
-        .in('status', ['ACCEPTED', 'PENDING'])
+        // COMPLETED too, so the chat stays after a lesson is marked complete.
+        .in('status', ['ACCEPTED', 'PENDING', 'COMPLETED'])
         .order('id', { ascending: false });
 
       if (error) {
@@ -139,6 +141,63 @@ export default function MessagePage() {
     }
 
     loadConversations();
+  }, [userId]);
+
+  // Live updates: a message sent to me appears without reopening the screen.
+  // Refs keep the latest open thread and thread list visible to the listener.
+  const activeRequestRef = useRef<number | null>(null);
+  const threadsRef = useRef<ConversationThread[]>([]);
+  useEffect(() => {
+    activeRequestRef.current = activeRequestId;
+    threadsRef.current = threads;
+  }, [activeRequestId, threads]);
+
+  useEffect(() => {
+    if (!userId) return;
+    const me = Number(userId);
+
+    const channel = supabase
+      .channel(`messages-to-${me}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${me}` },
+        (payload) => {
+          const row = payload.new as DbMessage;
+          const incoming: ChatMessage = {
+            id: String(row.id),
+            sender_id: row.sender_id,
+            text: row.content,
+            timestamp: formatMessageTime(row.created_at),
+          };
+
+          const openThread = threadsRef.current.find(
+            (t) => t.requestId === activeRequestRef.current
+          );
+          const isOpen = openThread?.partnerId === row.sender_id;
+          if (isOpen) markThreadRead(me, row.sender_id);
+
+          setThreads((prev) =>
+            prev.map((t) => {
+              if (t.partnerId !== row.sender_id) return t;
+              if (t.messages.some((m) => m.id === incoming.id)) return t;
+              return {
+                ...t,
+                messages: [...t.messages, incoming],
+                unreadCount: isOpen ? 0 : t.unreadCount + 1,
+              };
+            })
+          );
+
+          if (isOpen) {
+            setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, [userId]);
 
   const activeThread =
@@ -208,8 +267,8 @@ export default function MessagePage() {
         <View style={styles.chatHeader}>
   <View style={styles.chatPartnerInfo}>
     <Pressable
-      style={styles.iconButton}
-      onPress={() => router.push('/messages')}>
+      style={styles.backButton}
+      onPress={() => setActiveRequestId(null)}>
       <Ionicons name="arrow-back-outline" size={22} color="#4C1D95" />
     </Pressable>
 
@@ -235,12 +294,6 @@ export default function MessagePage() {
       </Text>
     </View>
   </View>
-
-  <Pressable
-    style={styles.videoButton}
-    onPress={() => router.push('/session')}>
-    <Ionicons name="videocam-outline" size={21} color="#7C3AED" />
-  </Pressable>
 </View>
 
         {/* Messages Feed + Input Bar */}
@@ -341,7 +394,7 @@ export default function MessagePage() {
       {/* Header */}
         <View style={styles.header}>
         <Text style={styles.title}>Messages</Text>
-        <Pressable style={styles.iconButton}>
+        <Pressable style={styles.iconButton} onPress={() => router.push('/notifications')}>
           <Ionicons name="notifications-outline" size={22} color="#4C1D95" />
         </Pressable>
       </View>
@@ -771,15 +824,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  videoButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: '#F3E8FF',
+  backButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#FAF5FF',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: '#DDD6FE',
+    borderColor: '#E9D5FF',
   },
   chatHeaderAvatar: {
     width: 44,
